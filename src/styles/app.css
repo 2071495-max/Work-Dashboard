@@ -1417,7 +1417,22 @@ body {
   background-color: var(--color-accent-soft);
 }
 
-/* ---------- Responsive (60rem & 40rem breakpoints, Gate 34 & F25) ---------- */
+/* ---------- Responsive (76rem, 60rem & 40rem breakpoints, Gate 34 & F25) ---------- */
+@media (max-width: 76rem) {
+  .topbar__inner {
+    padding-inline: var(--space-md);
+    gap: var(--space-sm);
+  }
+
+  .nav-tab {
+    padding: var(--space-xs) var(--space-xs);
+  }
+
+  .topbar__wide-only {
+    display: none;
+  }
+}
+
 @media (max-width: 60rem) {
   .nav-tabs,
   .topbar__desktop-only {

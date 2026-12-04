@@ -97,10 +97,11 @@ export function TopBar({
             className="btn btn--quiet"
             onClick={onOpenMemory}
             aria-label="업무 기억 검색 열기 (단축키 Ctrl+K)"
+            title="업무 기억 검색 (⌘K)"
           >
             <Search size={15} strokeWidth={1.8} aria-hidden="true" />
-            <span className="topbar__desktop-only">기억 검색</span>
-            <span className="kbd-hint topbar__desktop-only" aria-hidden="true">
+            <span className="topbar__wide-only">기억 검색</span>
+            <span className="kbd-hint topbar__wide-only" aria-hidden="true">
               ⌘ K
             </span>
           </button>
