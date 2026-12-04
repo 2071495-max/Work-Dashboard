@@ -19,6 +19,7 @@ export interface ReportItem {
 
 export interface AggregatedReport {
   periodLabel: string;
+  projectScopeName: string | null;
   start: string;
   end: string;
   nextStart: string;
@@ -30,6 +31,40 @@ export interface AggregatedReport {
   totalPrivateRedacted: number;
 }
 
+export interface ReportHeaderConfig {
+  headerTemplate: string;
+  footerNote: string;
+}
+
+const REPORT_HEADER_STORAGE_KEY = 'wd-report-header-config-v1';
+
+export const DEFAULT_REPORT_HEADER_CONFIG: ReportHeaderConfig = {
+  headerTemplate: '',
+  footerNote: '',
+};
+
+export function loadReportHeaderConfig(): ReportHeaderConfig {
+  try {
+    const raw = localStorage.getItem(REPORT_HEADER_STORAGE_KEY);
+    if (!raw) return DEFAULT_REPORT_HEADER_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<ReportHeaderConfig>;
+    return {
+      headerTemplate: String(parsed.headerTemplate ?? ''),
+      footerNote: String(parsed.footerNote ?? ''),
+    };
+  } catch {
+    return DEFAULT_REPORT_HEADER_CONFIG;
+  }
+}
+
+export function saveReportHeaderConfig(config: ReportHeaderConfig): void {
+  try {
+    localStorage.setItem(REPORT_HEADER_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function aggregateManagerReport(
   projects: Project[],
   tasks: Task[],
@@ -37,12 +72,21 @@ export function aggregateManagerReport(
   customStart: string,
   customEnd: string,
   reference: Date = new Date(),
+  projectIdFilter: string = 'all',
 ): AggregatedReport {
   const period = getPeriodRange(preset, customStart, customEnd, reference);
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const activeProjectIds = new Set(projects.filter((p) => p.status === 'active').map((p) => p.id));
 
-  const activeTasks = tasks.filter((t) => !t.isArchived && activeProjectIds.has(t.projectId));
+  const projectScopeName =
+    projectIdFilter !== 'all' ? (projectMap.get(projectIdFilter)?.name ?? null) : null;
+
+  const activeTasks = tasks.filter(
+    (t) =>
+      !t.isArchived &&
+      activeProjectIds.has(t.projectId) &&
+      (projectIdFilter === 'all' || t.projectId === projectIdFilter),
+  );
 
   const achievements: ReportItem[] = [];
   const inProgress: ReportItem[] = [];
@@ -175,6 +219,7 @@ export function aggregateManagerReport(
 
   return {
     periodLabel: period.label,
+    projectScopeName,
     start: period.start,
     end: period.end,
     nextStart: period.nextStart,
@@ -187,10 +232,35 @@ export function aggregateManagerReport(
   };
 }
 
+function resolveHeaderLine(
+  report: AggregatedReport,
+  format: ReportFormat,
+  headerTemplate?: string,
+): string {
+  const scopeLabel = report.projectScopeName ?? '전체 프로젝트';
+  const trimmed = headerTemplate?.trim() ?? '';
+  if (trimmed) {
+    const interpolated = trimmed
+      .replace(/\{기간\}/g, report.periodLabel)
+      .replace(/\{프로젝트\}/g, scopeLabel);
+    if (format === 'markdown') {
+      return interpolated.startsWith('#') ? interpolated : `# ${interpolated}`;
+    }
+    return interpolated;
+  }
+
+  const scopeSuffix = report.projectScopeName ? ` - ${report.projectScopeName}` : '';
+  if (format === 'markdown') {
+    return `# 업무 진척도 보고${scopeSuffix} (${report.periodLabel})`;
+  }
+  return `[업무 진척도 보고${scopeSuffix}] ${report.periodLabel}`;
+}
+
 export function formatReportText(
   report: AggregatedReport,
   excludedIds: Set<string>,
   format: ReportFormat,
+  headerConfig?: ReportHeaderConfig,
 ): string {
   const pick = (items: ReportItem[]) => items.filter((item) => !excludedIds.has(item.id));
   const ach = pick(report.achievements);
@@ -199,11 +269,10 @@ export function formatReportText(
   const iss = pick(report.issues);
 
   const lines: string[] = [];
+  lines.push(resolveHeaderLine(report, format, headerConfig?.headerTemplate));
+  lines.push('');
 
   if (format === 'markdown') {
-    lines.push(`# 업무 진척도 보고 (${report.periodLabel})`);
-    lines.push('');
-
     lines.push('## 1. 주요 실적');
     if (ach.length === 0) {
       lines.push('- 해당 기간 기록된 주요 실적이 없습니다.');
@@ -248,9 +317,6 @@ export function formatReportText(
       }
     }
   } else {
-    lines.push(`[업무 진척도 보고] ${report.periodLabel}`);
-    lines.push('');
-
     lines.push('1. 주요 실적');
     if (ach.length === 0) {
       lines.push('  - 해당 기간 기록된 주요 실적이 없습니다.');
@@ -294,6 +360,12 @@ export function formatReportText(
         lines.push(`  - ${tag}[${item.projectName}] ${item.title}: ${item.summary}`);
       }
     }
+  }
+
+  const footer = headerConfig?.footerNote.trim();
+  if (footer) {
+    lines.push('');
+    lines.push(footer);
   }
 
   return lines.join('\n');

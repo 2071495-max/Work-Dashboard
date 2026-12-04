@@ -28,12 +28,20 @@ import {
 import { formatDday, todayIso } from '../lib/date';
 import { cryptoId } from '../lib/storage';
 import { hasPrivateContent } from '../lib/privacy';
-import { hasTaskDraftChanges, mergePendingTaskInputs } from '../lib/draftGuard';
+import {
+  clearTempTaskDraft,
+  hasTaskDraftChanges,
+  mergePendingTaskInputs,
+  saveTempTaskDraft,
+  type PendingTaskInputs,
+} from '../lib/draftGuard';
 
 interface TaskDrawerProps {
   task: Task;
   projects: Project[];
   isNew: boolean;
+  recoveredDraft?: Task;
+  recoveredPending?: PendingTaskInputs;
   onClose: () => void;
   onSave: (task: Task) => void;
   onDelete: (taskId: string) => void;
@@ -45,33 +53,36 @@ export function TaskDrawer({
   task,
   projects,
   isNew,
+  recoveredDraft,
+  recoveredPending,
   onClose,
   onSave,
   onDelete,
   onCloneNextCycle,
   onSaveAsTemplate,
 }: TaskDrawerProps) {
-  const [draft, setDraft] = useState<Task>(task);
+  const [draft, setDraft] = useState<Task>(recoveredDraft ?? task);
   const [titleError, setTitleError] = useState('');
-  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
-  const [newLogDate, setNewLogDate] = useState(todayIso());
-  const [newLogContent, setNewLogContent] = useState('');
-  const [newLinkLabel, setNewLinkLabel] = useState('');
-  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState(recoveredPending?.subtask ?? '');
+  const [newLogDate, setNewLogDate] = useState(recoveredPending?.logDate || todayIso());
+  const [newLogContent, setNewLogContent] = useState(recoveredPending?.log ?? '');
+  const [newLinkLabel, setNewLinkLabel] = useState(recoveredPending?.linkLabel ?? '');
+  const [newLinkUrl, setNewLinkUrl] = useState(recoveredPending?.linkUrl ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setDraft(task);
+    setDraft(recoveredDraft ?? task);
     setConfirmDelete(false);
     setConfirmDiscard(false);
     setTitleError('');
-    setNewSubtaskTitle('');
-    setNewLogContent('');
-    setNewLinkLabel('');
-    setNewLinkUrl('');
-  }, [task]);
+    setNewSubtaskTitle(recoveredPending?.subtask ?? '');
+    setNewLogDate(recoveredPending?.logDate || todayIso());
+    setNewLogContent(recoveredPending?.log ?? '');
+    setNewLinkLabel(recoveredPending?.linkLabel ?? '');
+    setNewLinkUrl(recoveredPending?.linkUrl ?? '');
+  }, [task, recoveredDraft, recoveredPending]);
 
   useEffect(() => {
     if (isNew) {
@@ -90,11 +101,51 @@ export function TaskDrawer({
     [task, draft, newSubtaskTitle, newLogContent, newLinkLabel, newLinkUrl],
   );
 
+  // Auto-save dirty draft locally so browser crash or reload never loses work
+  useEffect(() => {
+    if (!isDirty) {
+      clearTempTaskDraft();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      saveTempTaskDraft({
+        taskId: task.id,
+        isNew,
+        draft,
+        pending: {
+          subtask: newSubtaskTitle,
+          logDate: newLogDate,
+          log: newLogContent,
+          linkLabel: newLinkLabel,
+          linkUrl: newLinkUrl,
+        },
+        savedAt: new Date().toISOString(),
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    isDirty,
+    task.id,
+    isNew,
+    draft,
+    newSubtaskTitle,
+    newLogDate,
+    newLogContent,
+    newLinkLabel,
+    newLinkUrl,
+  ]);
+
+  const discardAndClose = useCallback(() => {
+    clearTempTaskDraft();
+    onClose();
+  }, [onClose]);
+
   const requestClose = useCallback(() => {
     if (isDirty) {
       setConfirmDiscard(true);
       return;
     }
+    clearTempTaskDraft();
     onClose();
   }, [isDirty, onClose]);
 
@@ -112,6 +163,7 @@ export function TaskDrawer({
       linkUrl: newLinkUrl,
     });
     const now = new Date().toISOString();
+    clearTempTaskDraft();
     onSave({
       ...merged,
       title: merged.title.trim(),
@@ -699,7 +751,7 @@ export function TaskDrawer({
               <button
                 type="button"
                 className="btn btn--danger"
-                onClick={onClose}
+                onClick={discardAndClose}
               >
                 <span>저장하지 않고 닫기</span>
               </button>

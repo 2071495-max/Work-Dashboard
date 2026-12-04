@@ -11,9 +11,18 @@ import type {
 } from './types/work';
 import { createEmptyAppData, createSampleAppData } from './lib/seed';
 import { cryptoId, loadAppData, saveAppData } from './lib/storage';
-import { buildAttentionQueue, clampProgress } from './lib/progress';
+import { buildAttentionQueue, clampProgress, getEffectiveProgress, type TaskSortKey } from './lib/progress';
 import { addDays, getNextRecurrenceDates, todayIso } from './lib/date';
 import { readUrlState, writeUrlState } from './lib/urlState';
+import {
+  clearTempTaskDraft,
+  getBackupReminderFromStorage,
+  loadTempTaskDraft,
+  recordFirstRealEdit,
+  snoozeBackupReminderToday,
+  type PendingTaskInputs,
+  type SavedTaskDraft,
+} from './lib/draftGuard';
 import { TopBar } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
 import { WorkspaceView } from './components/WorkspaceView';
@@ -39,6 +48,18 @@ function resolveInitialTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+interface ToastState {
+  message: string;
+  undoSnapshot?: AppData;
+}
+
+interface EditingTaskState {
+  task: Task;
+  isNew: boolean;
+  recoveredDraft?: Task;
+  recoveredPending?: PendingTaskInputs;
+}
+
 export function App() {
   const initialUrl = useMemo(() => readUrlState(), []);
 
@@ -50,6 +71,7 @@ export function App() {
   const [projectFilter, setProjectFilter] = useState(initialUrl.projectId);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | 'all'>(initialUrl.status);
   const [priorityFilter, setPriorityFilter] = useState<TaskPriority | 'all'>(initialUrl.priority);
+  const [sortKey, setSortKey] = useState<TaskSortKey>(initialUrl.sort);
   const [riskOnly, setRiskOnly] = useState(initialUrl.riskOnly);
   const [showArchived, setShowArchived] = useState(initialUrl.showArchived);
   const [searchQuery, setSearchQuery] = useState(initialUrl.query);
@@ -57,22 +79,25 @@ export function App() {
 
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(resolveInitialTheme);
 
-  const [editingTask, setEditingTask] = useState<{ task: Task; isNew: boolean } | null>(null);
+  const [editingTask, setEditingTask] = useState<EditingTaskState | null>(null);
   const [editingProject, setEditingProject] = useState<{ project: Project | null } | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [dataModalOpen, setDataModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [recoveredDraft, setRecoveredDraft] = useState<SavedTaskDraft | null>(() => loadTempTaskDraft());
+  const [backupCheckVersion, setBackupCheckVersion] = useState(0);
 
-  const notify = useCallback((message: string) => {
-    setToastMessage(message);
+  const notify = useCallback((message: string, undoSnapshot?: AppData) => {
+    setToast({ message, undoSnapshot });
   }, []);
 
   useEffect(() => {
-    if (!toastMessage) return;
-    const id = window.setTimeout(() => setToastMessage(null), 3200);
+    if (!toast) return;
+    const duration = toast.undoSnapshot ? 6000 : 3200;
+    const id = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(id);
-  }, [toastMessage]);
+  }, [toast]);
 
   // Apply explicit theme mode attribute
   useEffect(() => {
@@ -91,12 +116,23 @@ export function App() {
       projectId: projectFilter,
       status: statusFilter,
       priority: priorityFilter,
+      sort: sortKey,
       riskOnly,
       showArchived,
       query: searchQuery,
       briefing: briefingMode,
     });
-  }, [activeTab, projectFilter, statusFilter, priorityFilter, riskOnly, showArchived, searchQuery, briefingMode]);
+  }, [
+    activeTab,
+    projectFilter,
+    statusFilter,
+    priorityFilter,
+    sortKey,
+    riskOnly,
+    showArchived,
+    searchQuery,
+    briefingMode,
+  ]);
 
   // Reset viewport scroll on view switch
   useEffect(() => {
@@ -144,15 +180,31 @@ export function App() {
   const commitData = useCallback((updater: (prev: AppData) => AppData) => {
     setData((prev) => {
       const next = updater(prev);
+      if (!next.isSampleData && next.tasks.length > 0) {
+        recordFirstRealEdit();
+      }
       void saveAppData(next);
       return next;
     });
   }, []);
 
+  const handleUndo = useCallback(() => {
+    if (!toast?.undoSnapshot) return;
+    const restored = toast.undoSnapshot;
+    setData(restored);
+    void saveAppData(restored);
+    setToast({ message: '방금 작업을 원래대로 되돌렸습니다.' });
+  }, [toast]);
+
   const attentionCount = useMemo(
     () => buildAttentionQueue(data.projects, data.tasks).length,
     [data.projects, data.tasks],
   );
+
+  const backupReminder = useMemo(() => {
+    void backupCheckVersion;
+    return getBackupReminderFromStorage(data.isSampleData, data.tasks.length);
+  }, [data.isSampleData, data.tasks.length, backupCheckVersion]);
 
   const openNewTaskDrawer = useCallback(
     (defaultProjectId?: string, defaultDueDate?: string) => {
@@ -201,6 +253,40 @@ export function App() {
     [data.tasks],
   );
 
+  const handleResumeRecoveredDraft = useCallback(() => {
+    if (!recoveredDraft) return;
+    const existing = data.tasks.find((t) => t.id === recoveredDraft.taskId);
+    const fallbackProjectId =
+      data.projects.find((p) => p.id === recoveredDraft.draft.projectId)?.id ??
+      data.projects.find((p) => p.status === 'active')?.id ??
+      '';
+    const patchedDraft: Task = {
+      ...recoveredDraft.draft,
+      projectId: fallbackProjectId || recoveredDraft.draft.projectId,
+    };
+    const baseTask: Task = existing ?? {
+      ...patchedDraft,
+      title: '',
+      description: '',
+      subtasks: [],
+      logs: [],
+      links: [],
+      issueNote: '',
+    };
+    setEditingTask({
+      task: baseTask,
+      isNew: !existing,
+      recoveredDraft: patchedDraft,
+      recoveredPending: recoveredDraft.pending,
+    });
+    setRecoveredDraft(null);
+  }, [recoveredDraft, data.tasks, data.projects]);
+
+  const handleDiscardRecoveredDraft = useCallback(() => {
+    clearTempTaskDraft();
+    setRecoveredDraft(null);
+  }, []);
+
   const handleSaveTask = useCallback(
     (saved: Task) => {
       commitData((prev) => {
@@ -211,18 +297,112 @@ export function App() {
         return { ...prev, isSampleData: false, tasks };
       });
       setEditingTask(null);
+      setRecoveredDraft(null);
     },
     [commitData],
   );
 
   const handleDeleteTask = useCallback(
     (taskId: string) => {
+      const snapshot = data;
+      const target = data.tasks.find((t) => t.id === taskId);
       commitData((prev) => ({
         ...prev,
         isSampleData: false,
         tasks: prev.tasks.filter((t) => t.id !== taskId),
       }));
+      clearTempTaskDraft();
       setEditingTask(null);
+      notify(`'${target?.title ?? '업무'}' 항목을 삭제했습니다.`, snapshot);
+    },
+    [commitData, data, notify],
+  );
+
+  const handleQuickAddTask = useCallback(
+    (projectId: string, title: string) => {
+      const today = todayIso();
+      const now = new Date().toISOString();
+      const created: Task = {
+        id: cryptoId('tsk'),
+        projectId,
+        title,
+        description: '',
+        status: 'todo',
+        priority: 'medium',
+        startDate: today,
+        dueDate: addDays(today, 5),
+        progress: 0,
+        progressMode: 'auto',
+        subtasks: [],
+        issueNote: '',
+        needsDecision: false,
+        logs: [],
+        links: [],
+        recurrence: 'none',
+        isArchived: false,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      };
+      commitData((prev) => ({
+        ...prev,
+        isSampleData: false,
+        tasks: [created, ...prev.tasks],
+      }));
+    },
+    [commitData],
+  );
+
+  const handleQuickToggleSubtask = useCallback(
+    (taskId: string, subtaskId: string) => {
+      const now = new Date().toISOString();
+      commitData((prev) => ({
+        ...prev,
+        isSampleData: false,
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const subtasks = t.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s));
+          const updated: Task = { ...t, subtasks, updatedAt: now };
+          const nextProgress = getEffectiveProgress(updated);
+          return { ...updated, progress: nextProgress };
+        }),
+      }));
+    },
+    [commitData],
+  );
+
+  const handleQuickAddSubtask = useCallback(
+    (taskId: string, title: string) => {
+      const now = new Date().toISOString();
+      commitData((prev) => ({
+        ...prev,
+        isSampleData: false,
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const subtasks = [...t.subtasks, { id: cryptoId('sub'), title, done: false }];
+          const updated: Task = { ...t, subtasks, updatedAt: now };
+          return { ...updated, progress: getEffectiveProgress(updated) };
+        }),
+      }));
+    },
+    [commitData],
+  );
+
+  const handleQuickAddLog = useCallback(
+    (taskId: string, date: string, content: string) => {
+      const now = new Date().toISOString();
+      commitData((prev) => ({
+        ...prev,
+        isSampleData: false,
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          return {
+            ...t,
+            logs: [{ id: cryptoId('log'), date, content, createdAt: now }, ...t.logs],
+            updatedAt: now,
+          };
+        }),
+      }));
     },
     [commitData],
   );
@@ -388,7 +568,13 @@ export function App() {
             isSampleData: false,
             projects: prev.projects.map((p) =>
               p.id === payload.id
-                ? { ...p, name: payload.name, description: payload.description, swatch: payload.swatch, updatedAt: now }
+                ? {
+                    ...p,
+                    name: payload.name,
+                    description: payload.description,
+                    swatch: payload.swatch,
+                    updatedAt: now,
+                  }
                 : p,
             ),
           };
@@ -415,6 +601,8 @@ export function App() {
 
   const handleDeleteProject = useCallback(
     (projectId: string) => {
+      const snapshot = data;
+      const target = data.projects.find((p) => p.id === projectId);
       commitData((prev) => ({
         ...prev,
         isSampleData: false,
@@ -423,30 +611,42 @@ export function App() {
       }));
       if (projectFilter === projectId) setProjectFilter('all');
       setEditingProject(null);
+      notify(`'${target?.name ?? '프로젝트'}' 프로젝트를 삭제했습니다.`, snapshot);
     },
-    [commitData, projectFilter],
+    [commitData, data, projectFilter, notify],
   );
 
   const handleToggleArchiveProject = useCallback(
     (projectId: string) => {
+      const snapshot = data;
+      const target = data.projects.find((p) => p.id === projectId);
+      const willArchive = target?.status !== 'archived';
       const now = new Date().toISOString();
       commitData((prev) => ({
         ...prev,
         isSampleData: false,
         projects: prev.projects.map((p) =>
           p.id === projectId
-            ? { ...p, status: p.status === 'archived' ? 'active' : 'archived', updatedAt: now }
+            ? { ...p, status: willArchive ? 'archived' : 'active', updatedAt: now }
             : p,
         ),
       }));
+      notify(
+        willArchive
+          ? `'${target?.name ?? '프로젝트'}'를 보관함으로 이동했습니다.`
+          : `'${target?.name ?? '프로젝트'}'를 보관 해제했습니다.`,
+        snapshot,
+      );
     },
-    [commitData],
+    [commitData, data, notify],
   );
 
   const handleResetEmpty = useCallback(() => {
     const empty = createEmptyAppData();
     setData(empty);
     void saveAppData(empty);
+    clearTempTaskDraft();
+    setRecoveredDraft(null);
     setProjectFilter('all');
     setShowArchived(false);
     setDataModalOpen(false);
@@ -457,6 +657,8 @@ export function App() {
     const sample = createSampleAppData();
     setData(sample);
     void saveAppData(sample);
+    clearTempTaskDraft();
+    setRecoveredDraft(null);
     setProjectFilter('all');
     setShowArchived(false);
     setDataModalOpen(false);
@@ -487,6 +689,51 @@ export function App() {
         onToggleTheme={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         attentionCount={attentionCount}
       />
+
+      {loadState === 'ready' && recoveredDraft && !editingTask ? (
+        <div className="notice-banner" role="status">
+          <div className="sample-banner__inner">
+            <span className="sample-banner__text">
+              저장되지 않은 임시 작성 업무({recoveredDraft.draft.title.trim() || '제목 미입력'})가 발견되었습니다. 이어서 작성하시겠습니까?
+            </span>
+            <div className="page-head__actions">
+              <button type="button" className="btn btn--stock" onClick={handleResumeRecoveredDraft}>
+                <span>이어서 작성</span>
+              </button>
+              <button type="button" className="btn btn--quiet" onClick={handleDiscardRecoveredDraft}>
+                <span>임시본 삭제</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {loadState === 'ready' && backupReminder.shouldRemind ? (
+        <div className="notice-banner notice-banner--accent" role="status">
+          <div className="sample-banner__inner">
+            <span className="sample-banner__text">
+              {backupReminder.hasBackedUpBefore
+                ? `마지막 로컬 백업 이후 ${backupReminder.daysElapsed}일이 지났습니다. 브라우저 캐시 삭제에 대비해 JSON 또는 엑셀 백업을 권장합니다.`
+                : `실사용 기록을 시작한 지 ${backupReminder.daysElapsed}일이 지났습니다. 안전을 위해 JSON 또는 엑셀 파일로 백업해 두세요.`}
+            </span>
+            <div className="page-head__actions">
+              <button type="button" className="btn btn--stock" onClick={() => setDataModalOpen(true)}>
+                <span>지금 백업하기</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => {
+                  snoozeBackupReminderToday();
+                  setBackupCheckVersion((v) => v + 1);
+                }}
+              >
+                <span>오늘은 숨기기</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {loadState === 'ready' && data.isSampleData ? (
         <div className="sample-banner" role="status">
@@ -539,12 +786,14 @@ export function App() {
             projectFilter={projectFilter}
             statusFilter={statusFilter}
             priorityFilter={priorityFilter}
+            sortKey={sortKey}
             riskOnly={riskOnly}
             showArchived={showArchived}
             searchQuery={searchQuery}
             onChangeProjectFilter={setProjectFilter}
             onChangeStatusFilter={setStatusFilter}
             onChangePriorityFilter={setPriorityFilter}
+            onChangeSortKey={setSortKey}
             onToggleRiskOnly={() => setRiskOnly((prev) => !prev)}
             onToggleShowArchived={() => {
               setShowArchived((prev) => !prev);
@@ -554,6 +803,10 @@ export function App() {
             onSelectTask={openExistingTask}
             onQuickUpdateStatus={handleQuickUpdateStatus}
             onQuickUpdateProgress={handleQuickUpdateProgress}
+            onQuickAddTask={handleQuickAddTask}
+            onQuickToggleSubtask={handleQuickToggleSubtask}
+            onQuickAddSubtask={handleQuickAddSubtask}
+            onQuickAddLog={handleQuickAddLog}
             onCreateTask={(pid) => openNewTaskDrawer(pid)}
             onCreateProject={() => setEditingProject({ project: null })}
             onEditProject={(proj) => setEditingProject({ project: proj })}
@@ -572,7 +825,7 @@ export function App() {
             projects={data.projects}
             tasks={data.tasks}
             onToggleBriefing={() => setBriefingMode(true)}
-            onNotify={notify}
+            onNotify={(msg) => notify(msg)}
           />
         )}
       </main>
@@ -582,6 +835,8 @@ export function App() {
           task={editingTask.task}
           projects={data.projects}
           isNew={editingTask.isNew}
+          recoveredDraft={editingTask.recoveredDraft}
+          recoveredPending={editingTask.recoveredPending}
           onClose={() => setEditingTask(null)}
           onSave={handleSaveTask}
           onDelete={handleDeleteTask}
@@ -647,12 +902,21 @@ export function App() {
           }}
           onResetEmpty={handleResetEmpty}
           onLoadSample={handleLoadSample}
+          onBackupRecorded={() => {
+            setBackupCheckVersion((v) => v + 1);
+            notify('백업 파일을 저장했습니다.');
+          }}
         />
       ) : null}
 
-      {toastMessage ? (
+      {toast ? (
         <div className="toast-bar" role="status" aria-live="polite">
-          <span>{toastMessage}</span>
+          <span>{toast.message}</span>
+          {toast.undoSnapshot ? (
+            <button type="button" className="toast-bar__undo" onClick={handleUndo}>
+              실행 취소
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

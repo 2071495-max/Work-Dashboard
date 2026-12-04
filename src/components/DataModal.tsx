@@ -7,6 +7,7 @@ import {
   parseExcelWorkbook,
   parseJsonBackup,
 } from '../lib/storage';
+import { getLastBackupDate, recordBackupTimestamp } from '../lib/draftGuard';
 
 interface DataModalProps {
   data: AppData;
@@ -14,6 +15,7 @@ interface DataModalProps {
   onReplaceData: (next: AppData, message: string) => void;
   onResetEmpty: () => void;
   onLoadSample: () => void;
+  onBackupRecorded: () => void;
 }
 
 export function DataModal({
@@ -22,11 +24,13 @@ export function DataModal({
   onReplaceData,
   onResetEmpty,
   onLoadSample,
+  onBackupRecorded,
 }: DataModalProps) {
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [statusError, setStatusError] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [lastBackup, setLastBackup] = useState<string | null>(() => getLastBackupDate());
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -36,6 +40,20 @@ export function DataModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const handleJsonExport = () => {
+    exportJsonBackup(data);
+    recordBackupTimestamp();
+    setLastBackup(getLastBackupDate());
+    onBackupRecorded();
+  };
+
+  const handleExcelExport = async () => {
+    await exportExcelWorkbook(data);
+    recordBackupTimestamp();
+    setLastBackup(getLastBackupDate());
+    onBackupRecorded();
+  };
+
   const handleJsonImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -43,7 +61,10 @@ export function DataModal({
     try {
       const text = await file.text();
       const restored = parseJsonBackup(text);
-      onReplaceData(restored, `JSON 백업에서 프로젝트 ${restored.projects.length}개와 업무 ${restored.tasks.length}건을 복원했습니다.`);
+      onReplaceData(
+        restored,
+        `JSON 백업에서 프로젝트 ${restored.projects.length}개와 업무 ${restored.tasks.length}건을 복원했습니다.`,
+      );
       onClose();
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'JSON 복원 중 오류가 발생했습니다.');
@@ -58,7 +79,10 @@ export function DataModal({
     setStatusError('');
     try {
       const restored = await parseExcelWorkbook(file);
-      onReplaceData(restored, `엑셀 파일에서 프로젝트 ${restored.projects.length}개와 업무 ${restored.tasks.length}건을 불러왔습니다.`);
+      onReplaceData(
+        restored,
+        `엑셀 파일에서 프로젝트 ${restored.projects.length}개와 업무 ${restored.tasks.length}건을 불러왔습니다.`,
+      );
       onClose();
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : '엑셀 파일 해석 중 오류가 발생했습니다.');
@@ -95,11 +119,16 @@ export function DataModal({
             모든 업무 데이터는 외부 서버로 전송되지 않고 현재 브라우저의 IndexedDB에 저장됩니다. 사내 PC 교체나 백업 시 JSON 또는 엑셀(.xlsx) 파일로 보관하고 복원할 수 있습니다.
           </p>
 
+          <p className="field-help">
+            마지막 백업 일자:{' '}
+            <strong className="fig">{lastBackup ?? '기록 없음 (7일 주기로 백업 안내가 표시됩니다)'}</strong>
+          </p>
+
           <div className="well" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
             <h3>JSON 전체 백업 (권장)</h3>
             <p className="field-help">프로젝트, 업무, 체크리스트, 진척 메모, 템플릿 전체를 손실 없이 백업하고 복원합니다.</p>
             <div style={{ display: 'flex', gap: 'var(--space-xs)', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn--primary" onClick={() => exportJsonBackup(data)}>
+              <button type="button" className="btn btn--primary" onClick={handleJsonExport}>
                 <Download size={14} aria-hidden="true" />
                 <span>JSON 백업 저장</span>
               </button>
@@ -126,7 +155,7 @@ export function DataModal({
             <h3>엑셀 (.xlsx) 내보내기 및 불러오기</h3>
             <p className="field-help">Projects, Tasks, ProgressLogs 3개 시트로 정리된 엑셀 파일을 저장하거나 다시 불러옵니다.</p>
             <div style={{ display: 'flex', gap: 'var(--space-xs)', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn--stock" onClick={() => void exportExcelWorkbook(data)}>
+              <button type="button" className="btn btn--stock" onClick={() => void handleExcelExport()}>
                 <FileSpreadsheet size={14} aria-hidden="true" />
                 <span>엑셀(.xlsx) 다운로드</span>
               </button>

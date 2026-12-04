@@ -221,3 +221,48 @@ export function computeOverallStats(projects: Project[], tasks: Task[], today: s
     activeProjects: activeProjectIds.size,
   };
 }
+
+export type TaskSortKey = 'priority' | 'dueDate' | 'progressDesc' | 'progressAsc' | 'updatedAt';
+
+export const TASK_SORT_LABELS: Record<TaskSortKey, string> = {
+  priority: '우선순위순',
+  dueDate: '마감일 임박순',
+  progressDesc: '진척률 높은순',
+  progressAsc: '진척률 낮은순',
+  updatedAt: '최근 갱신순',
+};
+
+export function sortTasks(tasks: Task[], sortKey: TaskSortKey): Task[] {
+  return [...tasks].sort((a, b) => {
+    if (sortKey === 'priority') {
+      if (a.status === 'done' && b.status !== 'done') return 1;
+      if (a.status !== 'done' && b.status === 'done') return -1;
+      const pDiff = PRIORITY_META[b.priority].weight - PRIORITY_META[a.priority].weight;
+      if (pDiff !== 0) return pDiff;
+      return (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+    }
+
+    if (sortKey === 'dueDate') {
+      if (a.status === 'done' && b.status !== 'done') return 1;
+      if (a.status !== 'done' && b.status === 'done') return -1;
+      const dDiff = (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+      if (dDiff !== 0) return dDiff;
+      return PRIORITY_META[b.priority].weight - PRIORITY_META[a.priority].weight;
+    }
+
+    if (sortKey === 'progressDesc') {
+      const diff = getEffectiveProgress(b) - getEffectiveProgress(a);
+      if (diff !== 0) return diff;
+      return (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+    }
+
+    if (sortKey === 'progressAsc') {
+      const diff = getEffectiveProgress(a) - getEffectiveProgress(b);
+      if (diff !== 0) return diff;
+      return (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+    }
+
+    // updatedAt (newest first)
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
