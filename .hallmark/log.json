@@ -1,0 +1,29 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "genre": "modern-minimal",
+  "theme": "Coral",
+  "axes": "light/grotesk-sans/warm",
+  "hero": "none",
+  "nav": "sticky top bar with four tabs, memory palette trigger and briefing switch",
+  "footer": "none",
+  "imagery": "inline svg bars and cotton stationery",
+  "photos": [],
+  "entry": "index.html",
+  "fingerprint": "app-coral-top-bar",
+  "sections": [
+   "stat-strip",
+   "attention-queue",
+   "focus-areas",
+   "project-bars",
+   "status-bar",
+   "activity-timeline"
+  ],
+  "signature": "attention queue and work ledger on cotton stock",
+  "waived": [],
+  "prompt": "company personal work progress dashboard and manager briefing tool",
+  "date": "2026-12-04",
+  "mode": "build"
+ }
+]
