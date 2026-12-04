@@ -145,3 +145,32 @@ describe('Manager report generator & recurrence', () => {
     });
   });
 });
+
+import { hasTaskDraftChanges, mergePendingTaskInputs } from '../draftGuard';
+
+describe('Task draft data-loss guard', () => {
+  it('detects dirty state on field edits and pending sub-inputs', () => {
+    const base = makeTask();
+    const emptyPending = { subtask: '', log: '', linkLabel: '', linkUrl: '' };
+    expect(hasTaskDraftChanges(base, { ...base }, emptyPending)).toBe(false);
+    expect(hasTaskDraftChanges(base, { ...base, title: '수정됨' }, emptyPending)).toBe(true);
+    expect(hasTaskDraftChanges(base, { ...base }, { ...emptyPending, subtask: '체크 항목' })).toBe(true);
+  });
+
+  it('auto-merges pending subtask, log, and link on save', () => {
+    const base = makeTask();
+    const merged = mergePendingTaskInputs(base, {
+      subtask: '장비 점검 체크',
+      logDate: '2026-12-04',
+      log: 'PM 사전 준비 완료',
+      linkLabel: '점검표',
+      linkUrl: 'example.com/pm-check',
+    });
+    expect(merged.subtasks).toHaveLength(1);
+    expect(merged.subtasks[0].title).toBe('장비 점검 체크');
+    expect(merged.logs).toHaveLength(1);
+    expect(merged.logs[0].content).toBe('PM 사전 준비 완료');
+    expect(merged.links).toHaveLength(1);
+    expect(merged.links[0].url).toBe('https://example.com/pm-check');
+  });
+});

@@ -73,7 +73,7 @@ export function DataModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="data-modal-title"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >

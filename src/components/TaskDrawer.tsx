@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -28,6 +28,7 @@ import {
 import { formatDday, todayIso } from '../lib/date';
 import { cryptoId } from '../lib/storage';
 import { hasPrivateContent } from '../lib/privacy';
+import { hasTaskDraftChanges, mergePendingTaskInputs } from '../lib/draftGuard';
 
 interface TaskDrawerProps {
   task: Task;
@@ -58,20 +59,93 @@ export function TaskDrawer({
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setDraft(task);
     setConfirmDelete(false);
+    setConfirmDiscard(false);
     setTitleError('');
+    setNewSubtaskTitle('');
+    setNewLogContent('');
+    setNewLinkLabel('');
+    setNewLinkUrl('');
   }, [task]);
 
   useEffect(() => {
+    if (isNew) {
+      titleInputRef.current?.focus();
+    }
+  }, [isNew, task.id]);
+
+  const isDirty = useMemo(
+    () =>
+      hasTaskDraftChanges(task, draft, {
+        subtask: newSubtaskTitle,
+        log: newLogContent,
+        linkLabel: newLinkLabel,
+        linkUrl: newLinkUrl,
+      }),
+    [task, draft, newSubtaskTitle, newLogContent, newLinkLabel, newLinkUrl],
+  );
+
+  const requestClose = useCallback(() => {
+    if (isDirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
+
+  const submitDraft = useCallback(() => {
+    if (!draft.title.trim()) {
+      setTitleError('업무명을 입력해 주세요.');
+      titleInputRef.current?.focus();
+      return;
+    }
+    const merged = mergePendingTaskInputs(draft, {
+      subtask: newSubtaskTitle,
+      logDate: newLogDate,
+      log: newLogContent,
+      linkLabel: newLinkLabel,
+      linkUrl: newLinkUrl,
+    });
+    const now = new Date().toISOString();
+    onSave({
+      ...merged,
+      title: merged.title.trim(),
+      progress: getEffectiveProgress(merged),
+      updatedAt: now,
+    });
+  }, [draft, newSubtaskTitle, newLogDate, newLogContent, newLinkLabel, newLinkUrl, onSave]);
+
+  useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (confirmDiscard) {
+          setConfirmDiscard(false);
+        } else {
+          requestClose();
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        submitDraft();
+      }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  }, [confirmDiscard, requestClose, submitDraft]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   const effectiveProgress = getEffectiveProgress(draft);
   const dday = formatDday(draft.dueDate);
@@ -82,6 +156,7 @@ export function TaskDrawer({
     draft.logs.some((l) => hasPrivateContent(l.content));
 
   const updateField = <K extends keyof Task>(key: K, value: Task[K]) => {
+    setConfirmDiscard(false);
     setDraft((prev) => {
       const next = { ...prev, [key]: value };
       if (key === 'status') {
@@ -99,6 +174,7 @@ export function TaskDrawer({
   const handleAddSubtask = () => {
     const trimmed = newSubtaskTitle.trim();
     if (!trimmed) return;
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       subtasks: [...prev.subtasks, { id: cryptoId('sub'), title: trimmed, done: false }],
@@ -107,6 +183,7 @@ export function TaskDrawer({
   };
 
   const handleToggleSubtask = (id: string) => {
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       subtasks: prev.subtasks.map((s) => (s.id === id ? { ...s, done: !s.done } : s)),
@@ -114,6 +191,7 @@ export function TaskDrawer({
   };
 
   const handleDeleteSubtask = (id: string) => {
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       subtasks: prev.subtasks.filter((s) => s.id !== id),
@@ -123,6 +201,7 @@ export function TaskDrawer({
   const handleAddLog = () => {
     const content = newLogContent.trim();
     if (!content) return;
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       logs: [
@@ -139,6 +218,7 @@ export function TaskDrawer({
   };
 
   const handleDeleteLog = (id: string) => {
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       logs: prev.logs.filter((l) => l.id !== id),
@@ -148,6 +228,7 @@ export function TaskDrawer({
   const handleAddLink = () => {
     const rawUrl = newLinkUrl.trim();
     if (!rawUrl) return;
+    setConfirmDiscard(false);
     const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     const label = newLinkLabel.trim() || normalizedUrl;
     setDraft((prev) => ({
@@ -159,6 +240,7 @@ export function TaskDrawer({
   };
 
   const handleDeleteLink = (id: string) => {
+    setConfirmDiscard(false);
     setDraft((prev) => ({
       ...prev,
       links: prev.links.filter((l) => l.id !== id),
@@ -167,17 +249,7 @@ export function TaskDrawer({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.title.trim()) {
-      setTitleError('업무명을 입력해 주세요.');
-      return;
-    }
-    const now = new Date().toISOString();
-    onSave({
-      ...draft,
-      title: draft.title.trim(),
-      progress: getEffectiveProgress(draft),
-      updatedAt: now,
-    });
+    submitDraft();
   };
 
   return (
@@ -186,17 +258,17 @@ export function TaskDrawer({
       role="dialog"
       aria-modal="true"
       aria-labelledby="task-drawer-heading"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
     >
       <form className="drawer" onSubmit={handleSubmit} noValidate>
         <div className="drawer__header">
-          <h2 id="task-drawer-heading">{isNew ? '새 업무 등록' : '업무 상세 및 진척 기록'}</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-xs)' }}>
+            <h2 id="task-drawer-heading">{isNew ? '새 업무 등록' : '업무 상세 및 진척 기록'}</h2>
+            {isDirty ? <span className="tag tag--warning">작성 중</span> : null}
+          </div>
           <button
             type="button"
             className="btn btn--quiet btn--icon"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="창 닫기"
           >
             <X size={16} aria-hidden="true" />
@@ -210,6 +282,7 @@ export function TaskDrawer({
               업무명
             </label>
             <input
+              ref={titleInputRef}
               id="task-title"
               name="title"
               type="text"
@@ -612,6 +685,28 @@ export function TaskDrawer({
           ) : null}
         </div>
 
+        {confirmDiscard ? (
+          <div className="unsaved-bar" role="alert">
+            <span className="unsaved-bar__text">저장하지 않은 변경 내용이 있습니다. 그대로 닫으시겠습니까?</span>
+            <div style={{ display: 'flex', gap: 'var(--space-xs)' }}>
+              <button
+                type="button"
+                className="btn btn--stock"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                <span>계속 작성</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger"
+                onClick={onClose}
+              >
+                <span>저장하지 않고 닫기</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="drawer__footer">
           <div>
             {!isNew ? (
@@ -646,10 +741,10 @@ export function TaskDrawer({
           </div>
 
           <div style={{ display: 'flex', gap: 'var(--space-xs)' }}>
-            <button type="button" className="btn btn--quiet" onClick={onClose}>
+            <button type="button" className="btn btn--quiet" onClick={requestClose}>
               <span>닫기</span>
             </button>
-            <button type="submit" className="btn btn--primary">
+            <button type="submit" className="btn btn--primary" title="단축키: Ctrl+Enter 또는 ⌘+Enter">
               <span>{isNew ? '업무 등록' : '변경 저장'}</span>
             </button>
           </div>

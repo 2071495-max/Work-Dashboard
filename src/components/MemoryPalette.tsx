@@ -66,7 +66,7 @@ export function MemoryPalette({ data, onClose, onOpenTask }: MemoryPaletteProps)
       role="dialog"
       aria-modal="true"
       aria-labelledby="memory-palette-title"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
