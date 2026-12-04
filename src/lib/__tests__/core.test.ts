@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { getEffectiveProgress, getProjectProgress, evaluateTaskRisks, buildAttentionQueue } from '../progress';
+import { stripPrivateContent, countPrivateSegments, hasPrivateContent } from '../privacy';
+import { buildMemoryObservations, searchMemoryIndex, getMemoryTimeline } from '../memory';
+import { aggregateManagerReport, formatReportText } from '../report';
+import { getNextRecurrenceDates } from '../date';
+import { createSampleAppData } from '../seed';
+import type { Task } from '../../types/work';
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 't-1',
+    projectId: 'p-1',
+    title: '테스트 업무',
+    description: '',
+    status: 'in_progress',
+    priority: 'medium',
+    startDate: '2026-12-01',
+    dueDate: '2026-12-10',
+    progress: 35,
+    progressMode: 'auto',
+    subtasks: [],
+    issueNote: '',
+    needsDecision: false,
+    logs: [],
+    links: [],
+    recurrence: 'none',
+    isArchived: false,
+    createdAt: '2026-12-01T09:00:00.000Z',
+    updatedAt: '2026-12-03T09:00:00.000Z',
+    completedAt: null,
+    ...overrides,
+  };
+}
+
+describe('Hybrid progress & project rollup', () => {
+  it('computes subtask ratio in auto mode when subtasks exist', () => {
+    const task = makeTask({
+      progress: 10,
+      progressMode: 'auto',
+      subtasks: [
+        { id: 's1', title: 'A', done: true },
+        { id: 's2', title: 'B', done: true },
+        { id: 's3', title: 'C', done: false },
+      ],
+    });
+    expect(getEffectiveProgress(task)).toBe(67);
+  });
+
+  it('respects manual override even when subtasks exist', () => {
+    const task = makeTask({
+      progress: 45,
+      progressMode: 'manual',
+      subtasks: [{ id: 's1', title: 'A', done: true }],
+    });
+    expect(getEffectiveProgress(task)).toBe(45);
+  });
+
+  it('returns 100 when task status is done', () => {
+    const task = makeTask({ status: 'done', progress: 20, progressMode: 'manual' });
+    expect(getEffectiveProgress(task)).toBe(100);
+  });
+
+  it('excludes archived tasks from project progress rollup', () => {
+    const tasks = [
+      makeTask({ id: '1', progress: 80, progressMode: 'manual' }),
+      makeTask({ id: '2', progress: 40, progressMode: 'manual' }),
+      makeTask({ id: '3', progress: 100, status: 'done', isArchived: true }),
+    ];
+    const stats = getProjectProgress('p-1', tasks);
+    expect(stats.totalTasks).toBe(2);
+    expect(stats.progress).toBe(60);
+  });
+});
+
+describe('Risk detection & attention queue', () => {
+  it('detects overdue, due_soon, stale, decision, and blocked flags', () => {
+    const overdueTask = makeTask({
+      dueDate: '2026-12-01',
+      updatedAt: '2026-11-20T09:00:00.000Z',
+      needsDecision: true,
+      issueNote: '타팀 회신 지연',
+    });
+    const res = evaluateTaskRisks(overdueTask, '2026-12-03');
+    expect(res.risks).toContain('overdue');
+    expect(res.risks).toContain('stale');
+    expect(res.risks).toContain('decision');
+    expect(res.risks).toContain('blocked');
+
+    const dueSoonTask = makeTask({ dueDate: '2026-12-05', updatedAt: '2026-12-03T09:00:00.000Z' });
+    expect(evaluateTaskRisks(dueSoonTask, '2026-12-03').risks).toEqual(['due_soon']);
+  });
+
+  it('orders attention queue with overdue and decision items first', () => {
+    const sample = createSampleAppData(new Date('2026-12-03T10:00:00Z'));
+    const queue = buildAttentionQueue(sample.projects, sample.tasks, '2026-12-03');
+    expect(queue.length).toBeGreaterThanOrEqual(3);
+    expect(queue[0].risks).toContain('overdue');
+  });
+});
+
+describe('Claude-Mem <private> guard & progressive memory search', () => {
+  it('strips <private> segments cleanly while counting redactions', () => {
+    const raw = '예산안 정리 완료. <private>내부 이견은 내일 오전 조율</private> 추가 검토 예정.';
+    expect(hasPrivateContent(raw)).toBe(true);
+    expect(countPrivateSegments(raw)).toBe(1);
+    expect(stripPrivateContent(raw)).toBe('예산안 정리 완료. 추가 검토 예정.');
+  });
+
+  it('indexes observations, searches them, and builds chronological timeline context', () => {
+    const sample = createSampleAppData(new Date('2026-12-03T10:00:00Z'));
+    const observations = buildMemoryObservations(sample);
+    const hits = searchMemoryIndex(observations, 'KPI');
+    expect(hits.length).toBeGreaterThan(0);
+
+    const timeline = getMemoryTimeline(observations, hits[0].id, 2);
+    expect(timeline.anchor?.id).toBe(hits[0].id);
+    expect(timeline.before.length + timeline.after.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Manager report generator & recurrence', () => {
+  it('redacts <private> blocks in both plain and markdown reports', () => {
+    const ref = new Date('2026-12-03T10:00:00Z');
+    const sample = createSampleAppData(ref);
+    const report = aggregateManagerReport(sample.projects, sample.tasks, 'this_week', '', '', ref);
+    expect(report.totalPrivateRedacted).toBeGreaterThan(0);
+
+    const plain = formatReportText(report, new Set(), 'plain');
+    const md = formatReportText(report, new Set(), 'markdown');
+    expect(plain).not.toContain('<private>');
+    expect(plain).not.toContain('내일 오전 사전 조율');
+    expect(md).toContain('# 업무 진척도 보고');
+    expect(md).not.toContain('<private>');
+  });
+
+  it('shifts dates by 7 days for weekly and 1 month for monthly recurrence', () => {
+    expect(getNextRecurrenceDates('2026-12-01', '2026-12-04', 'weekly')).toEqual({
+      startDate: '2026-12-08',
+      dueDate: '2026-12-11',
+    });
+    expect(getNextRecurrenceDates('2026-01-31', '2026-01-31', 'monthly')).toEqual({
+      startDate: '2026-02-28',
+      dueDate: '2026-02-28',
+    });
+  });
+});
