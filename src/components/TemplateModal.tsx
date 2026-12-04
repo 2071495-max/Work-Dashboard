@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CopyPlus, Plus, Repeat, Trash2, X } from 'lucide-react';
 import type { Project, RecurrenceKind, TaskPriority, TaskTemplate } from '../types/work';
 import { PRIORITY_META, RECURRENCE_META } from '../lib/progress';
@@ -30,14 +30,29 @@ export function TemplateModal({
   const [priority, setPriority] = useState<TaskPriority>('medium');
   const [subtasksText, setSubtasksText] = useState('');
   const [error, setError] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  const hasUnsavedTemplate =
+    showForm && (name.trim().length > 0 || title.trim().length > 0 || subtasksText.trim().length > 0);
+
+  const requestClose = useCallback(() => {
+    if (hasUnsavedTemplate) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [hasUnsavedTemplate, onClose]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (confirmDiscard) setConfirmDiscard(false);
+        else requestClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [confirmDiscard, requestClose]);
 
   const projectMap = new Map(projects.map((p) => [p.id, p]));
 
@@ -68,6 +83,7 @@ export function TemplateModal({
     setTitle('');
     setSubtasksText('');
     setError('');
+    setConfirmDiscard(false);
     setShowForm(false);
   };
 
@@ -77,8 +93,8 @@ export function TemplateModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="template-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !showForm) onClose();
       }}
     >
       <div className="modal">
@@ -87,7 +103,7 @@ export function TemplateModal({
           <button
             type="button"
             className="btn btn--quiet btn--icon"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="창 닫기"
           >
             <X size={16} aria-hidden="true" />
@@ -263,8 +279,26 @@ export function TemplateModal({
           )}
         </div>
 
+        {confirmDiscard ? (
+          <div className="unsaved-bar" role="alert">
+            <span className="unsaved-bar__text">작성 중인 템플릿 내용이 있습니다. 그대로 닫으시겠습니까?</span>
+            <div style={{ display: 'flex', gap: 'var(--space-xs)' }}>
+              <button
+                type="button"
+                className="btn btn--stock"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                <span>계속 작성</span>
+              </button>
+              <button type="button" className="btn btn--danger" onClick={onClose}>
+                <span>저장하지 않고 닫기</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="modal__footer">
-          <button type="button" className="btn btn--quiet" onClick={onClose}>
+          <button type="button" className="btn btn--quiet" onClick={requestClose}>
             <span>닫기</span>
           </button>
         </div>
